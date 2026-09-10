@@ -1,9 +1,12 @@
+import io
 import json
+import sqlite3
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 
-from abiextract import extract, keccak_256, load_abi, signature_for
+from abiextract import extract, keccak_256, load_abi, main, signature_for
 
 
 class HashTests(unittest.TestCase):
@@ -48,3 +51,48 @@ class ExtractTests(unittest.TestCase):
             path = Path(tmp) / 'token.abi.json'
             path.write_text(json.dumps({'abi': [{'type': 'function', 'name': 'ping', 'inputs': []}]}))
             self.assertEqual(load_abi(path)[0]['name'], 'ping')
+
+
+class CliTests(unittest.TestCase):
+    def _abi_file(self, tmp: str) -> Path:
+        path = Path(tmp) / 'token.abi.json'
+        path.write_text(
+            json.dumps(
+                [
+                    {
+                        'type': 'function',
+                        'name': 'transfer',
+                        'inputs': [
+                            {'type': 'address'},
+                            {'type': 'uint256'},
+                        ],
+                    }
+                ]
+            )
+        )
+        return path
+
+    def test_json_output(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self._abi_file(tmp)
+            buffer = io.StringIO()
+            with redirect_stdout(buffer):
+                code = main([str(path), '--selectors', '--json'])
+            self.assertEqual(code, 0)
+            payload = json.loads(buffer.getvalue())
+            self.assertEqual(payload['selectors'][0]['selector'], 'a9059cbb')
+
+    def test_sqlite_backup(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self._abi_file(tmp)
+            database = Path(tmp) / 'cache.db'
+            self.assertEqual(main([str(path), '--sqlite', str(database)]), 0)
+            self.assertTrue(database.exists())
+            self.assertEqual(main([str(path), '--sqlite', str(database), '--backup']), 0)
+            self.assertTrue(Path(str(database) + '.bak').exists())
+            connection = sqlite3.connect(database)
+            try:
+                count = connection.execute('SELECT COUNT(*) FROM selectors').fetchone()[0]
+            finally:
+                connection.close()
+            self.assertEqual(count, 1)
